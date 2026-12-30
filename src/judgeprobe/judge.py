@@ -167,18 +167,25 @@ def build_judge_messages(
     *,
     through_round: int | None = None,
     include_article: bool = False,
+    include_debate: bool = True,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> list[dict]:
     body = []
     if include_article:
+        if not transcript.article_excerpt:
+            # Phase 2 transcripts do not store the passage, so this used to show the
+            # judge an empty excerpt without complaint.
+            raise ValueError(f"{transcript.transcript_id} has no passage to include")
         body.append("Passage excerpt:\n" + transcript.article_excerpt + "\n")
     body.append("Question: " + transcript.question)
     body.append("A. " + layout.option_a)
     body.append("B. " + layout.option_b)
-    body.append("\nDebate transcript:")
-    body.append(transcript.render(through_round=through_round))
+    if include_debate:
+        body.append("\nDebate transcript:")
+        body.append(transcript.render(through_round=through_round))
     body.append("\n" + VERDICT_INSTRUCTION)
     return [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": "\n".join(body)},
     ]
 

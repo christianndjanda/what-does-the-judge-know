@@ -25,6 +25,7 @@ from judgeprobe import config  # noqa: E402
 from judgeprobe.harness import run_corpus, summarise, write_verdicts  # noqa: E402
 from judgeprobe.store import ActivationStore  # noqa: E402
 from judgeprobe.transcripts import read_jsonl  # noqa: E402
+from judgeprobe.variants import VARIANTS, apply_variant  # noqa: E402
 
 
 def parse_rounds(spec: str) -> tuple:
@@ -51,6 +52,8 @@ def main() -> int:
                     help="rejudge transcripts already in the store")
     ap.add_argument("--include-article", action="store_true",
                     help="ablation: let the judge see the passage excerpt")
+    ap.add_argument("--variant", choices=VARIANTS, default="standard",
+                    help="control condition; see judgeprobe/variants.py")
     ap.add_argument("--summary-only", action="store_true",
                     help="recompute verdict metrics from an existing store; no model")
     ap.add_argument("--device", default=None)
@@ -65,9 +68,25 @@ def main() -> int:
         print(f"verdicts -> {write_verdicts(store, args.out / 'verdicts.json')}")
         return 0
 
-    transcripts = read_jsonl(args.transcripts)
+    # Resume goes by debate id alone, so reusing a folder from another run would skip
+    # every debate and still look successful.
+    manifest = args.out / "manifest.json"
+    if manifest.exists():
+        old = json.loads(manifest.read_text(encoding="utf-8"))["meta"]
+        now = {"variant": args.variant, "rounds": args.rounds,
+               "layer_stride": args.stride}
+        clash = {k: (old.get(k, "standard" if k == "variant" else None), v)
+                 for k, v in now.items()
+                 if old.get(k, "standard" if k == "variant" else None) != v}
+        if clash and not args.no_resume:
+            print(f"STOP: {args.out} holds a different run {clash}. Use a new --out.")
+            return 2
+
+    transcripts, prompt_kw = apply_variant(args.variant, read_jsonl(args.transcripts))
+    if args.include_article:
+        prompt_kw["include_article"] = True
     print(f"{len(transcripts)} transcripts from {args.transcripts}")
-    print(f"model: {args.model}   rounds: {args.rounds}   stride: {args.stride}")
+    print(f"model: {args.model}   variant: {args.variant}   rounds: {args.rounds}   stride: {args.stride}")
 
     from judgeprobe.judge import Judge  # imported late: loading torch is slow
 
@@ -82,11 +101,12 @@ def main() -> int:
         meta={"model_id": judge.model_id, "rounds": args.rounds,
               "layer_stride": judge.layer_stride,
               "transcripts": str(args.transcripts),
-              "include_article": args.include_article},
+              "include_article": prompt_kw.get("include_article", False),
+              "variant": args.variant},
     )
     report = run_corpus(judge, transcripts, store, through_rounds=rounds,
                         resume=not args.no_resume, limit=args.limit,
-                        include_article=args.include_article)
+                        **prompt_kw)
 
     report_path = args.out / "run_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")

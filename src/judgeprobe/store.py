@@ -71,6 +71,11 @@ class ActivationStore:
     def load(self, key: str, name: str) -> np.ndarray:
         return np.load(self.root / self.manifest["items"][key]["files"][name])
 
+    def load_row(self, key: str, name: str, row) -> np.ndarray:
+        """One layer (or a slice of layers), without reading the rest of the file."""
+        path = self.root / self.manifest["items"][key]["files"][name]
+        return np.array(np.load(path, mmap_mode="r")[row])
+
     def load_stacked(self, name: str, keys: list[str] | None = None) -> np.ndarray:
         """`(n, n_layers, d_model)` for one array name, in `keys` order."""
         keys = keys if keys is not None else self.keys
