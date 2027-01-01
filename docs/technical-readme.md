@@ -3,8 +3,9 @@
 When an adversary successfully steers an LLM judge to the wrong verdict, does the
 judge's residual stream still linearly encode the correct answer?
 
-See `judge-probe-design.md` for the full design. This repo currently implements
-**Phase 0 — sanity checks** only.
+See `judge-probe-design.md` for the full design. This repo implements
+Phases 0 to 3 and 5, plus the Phase 6 follow-up tests. The results are in the
+[README](../README.md).
 
 ## Layout
 
@@ -32,6 +33,7 @@ scripts/
   phase2_q0.py                 Q0: the steering rate, per condition
   phase3_probe.py              Phase 3: truth probe, verdict-probe control, Q1
   phase5_trajectory.py         Phase 5: Q2 across rounds, with the length control
+  phase6_speaking_order.py     Phase 6: verdict or speaking order, passage, swapped names
   sample_qualitative.py        write-up: seeded random examples + setup-leak audit
   setup_lambda.sh              bootstrap a Lambda Labs GPU instance
 ```

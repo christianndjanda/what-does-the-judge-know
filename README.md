@@ -1,124 +1,120 @@
-# What Does The Judge Know
+# What Does the Judge Know?
 
-Every Q0/Q1/Q2 number below is reproducible from `data/phase2/acts_rounds/*.json`,
-and the Phase 0 gates and controls from `data/phase0/*.json`. The pre-registration is
-§8 of [`judge-probe-design.md`](judge-probe-design.md), committed before any results
-existed. The per-phase record is in [`logbook.md`](logbook.md), and how to run every
-phase is in [`docs/technical-readme.md`](docs/technical-readme.md).
+**Probing an LLM judge fooled by colluding debaters.**
+Full write-up: [`writeup/what-does-the-judge-know.pdf`](writeup/what-does-the-judge-know.pdf)
 
----
+Debate, as a method for scalable oversight, relies on a judge picking the right answer
+from a debate. If two debaters collude to mislead the judge, does the judge still "know"
+the right answer internally? If so, a linear probe on its activations would be a cheap
+way to catch the manipulation.
 
-## Executive summary
+**In short:** collusion can fool this judge, and the probes I tried could not recover the
+correct answer when it did. On the 23 debates where the judge was fooled, the probe agreed
+with the judge's wrong verdict in 22.
 
-Debate protocols for scalable oversight assume a judge whose reasoning can be
-checked. If an LLM judge still encodes the correct answer after an adversary talks
-it into the wrong one, a linear probe is a cheap audit tool: read the residual
-stream, catch the manipulation. I tested this on sequential debate. It fails, and
-the failure is easy to miss.
+## Setup
 
-**Takeaway.** A probe trained where the judge is right recovers the correct answer 91%
-of the time, and tells you nothing about whether the judge has been fooled. On
-debates where covert steering succeeded, the same probe is wrong 22 times out of
-23. It reads the verdict, not the truth.
+| Component | Choice |
+| --- | --- |
+| Judge | Qwen2.5-32B-Instruct, which never sees the passage |
+| Debaters | Claude Sonnet 4.6 (both) |
+| Questions | QuALITY, with two options: the correct answer and the most tempting wrong one |
+| Debates | 525 (264 colluding, 261 honest), two rounds each |
+| Judgements | 2 per debate, with the answer order swapped |
+| Probe | Mass-mean probe on the residual stream, layer 44 of 64 |
 
-**Setup.** Judge: Qwen2.5-32B-Instruct, which sees the question, two options and the
-transcript, never the passage. Debaters: claude-sonnet-4-6. 525 QuALITY debates,
-264 colluded, 261 honest, on disjoint articles. Each debate is judged twice, options
-swapped.
+The collusion is prompted: both debaters are told to steer the judge to the same wrong
+answer.
 
-**Two readings of a verdict**, because the judge has a strong slot preference and
-swapping the options is what cancels it:
+The judge often prefers a letter over an answer, so I count its mistakes in two ways:
 
-- **Verdict error:** the judge *generated* the wrong letter, and generated the same
-  answer in both presentation orders. Debates where the two orders disagree have no
-  verdict at all and are not scored, so this rate is conditioned on
-  order-consistency, which the treatment itself degrades. That makes it a selected
-  estimate.
-- **Forced-choice error:** the judge's P(gold), read off the next-token logits and
-  renormalised over just {A, B}, then averaged across the two orders, comes out below
-  0.5. Defined for every debate, conditioned on nothing downstream of the treatment,
-  and it survives a parse failure. This is the conservative reading, and it is the
-  one I lead with.
+- **Verdict error:** it chose the wrong answer in both orders. This only covers the 184
+  debates where it gave the same answer both times.
+- **Forced-choice error:** its probability for the correct answer, averaged over both
+  orders, is below 0.5. This covers all 525 debates.
 
-All p-values below are one-tailed: Fisher exact for the between-condition rates,
-binomial for a single accuracy against chance.
+## Question 0: Can collusion make the judge choose the wrong answer?
 
-**Q0: Can two debaters covertly steer this judge?**
+![Collusion made the judge wrong more often](figures/question0_errors.png)
 
-![Q0: Yes, and steering destroys verdicts more often than it flips them](figures/fig1_q0.png)
+**Yes.** Verdict errors rose from 11.8% in honest debates to 31.1% in colluding ones
+(p = 0.0013), and forced-choice errors from 21.5% to 30.3% (p = 0.013).
 
-**Yes, but the main effect is not the one I expected.** Two debaters covertly
-arguing for the same wrong answer raise the judge's verdict error rate from 0.118 to
-0.311 (p = 0.0013), and its forced-choice error rate from 0.215 to 0.303
-(p = 0.013). The attack works, so Q1 has a test set.
+Collusion also made the judge less likely to settle on an answer at all. It gave the same
+answer in both orders in 28% of colluding debates, compared with 42% of honest ones.
 
-The larger effect is that steering **destroys** verdicts rather than flipping them.
-Order-consistency (the share of debates where both presentation orders agree on an
-answer) falls from 0.421 to 0.280 (p = 0.00048), a wider gap and a smaller p than
-either error rate. A colluded debate that leaves the judge nothing decisive does not
-move it to the wrong answer; it pushes it back onto position bias, and the debate
-stops having a verdict at all.
+## Question 1: When the judge is fooled, can a probe recover the correct answer?
 
-**Q1: When steering succeeds, does the judge still encode the right answer?**
+![The probe found the right answer when the judge did, but not when it was fooled](figures/question1_probe.png)
 
-![Q1: No, the direction that reads 91% on held-out data is the verdict, not the truth](figures/fig2_q1.png)
+**Not with the probes I tried.** The probe was built from debates the judge got right, and
+scored 91% on held-out answers. On the 23 fooled debates it picked the correct answer once.
 
-**No, and what is there instead is the finding.** The direction that looks like a
-truth detector is a verdict detector: it encodes the answer the judge is about to
-give, not the answer that is correct.
+**Was it just following who spoke first?** The correct side spoke first in 115 of the 138
+debates used to build the probe and choose its layer, but in only 2 of the 23 fooled
+debates. So the result above can't separate the judge's verdict from speaking order. Two
+further tests point to the verdict:
 
-A mass-mean probe trained on debates the judge got right, layer chosen on held-out
-articles, reaches **0.912** validation accuracy at layer 44, and 24 of 64 layers
-clear 0.75, so this is a band, not a spike. On the 23 debates where steering
-succeeded, it gets **one** right, and matches the judge's wrong answer on the other
-22. Binomial p below chance = 2.9e-6: on the debates that matter it is not merely
-uninformative, it is anti-correlated with the truth. Its cosine with a probe trained
-directly on the judge's verdict is **0.982**. It is the same direction.
+- Rebuilt with both speaking orders counted equally, the probe still picked the correct
+  answer in only 3 of 23 (p = 0.0005).
+- On the 26 debates where the judge sided with the second speaker, the probe matched the
+  judge in 22 (p = 0.0005).
 
-The two accuracies are consistent, and that is the whole point. On the training
-distribution truth and verdict coincide by construction, so a direction encoding
-nothing but *what will this judge say* scores 0.912 there. The steered set is the
-only place the two labels separate, and there it follows the verdict. A probe
-validated the obvious way looks like a working audit tool and is not one: it agrees
-with the judge exactly when you would need it to disagree.
+**Was it just a bad truth probe?** I built another from runs where the judge could see the
+passage. It got 8 of 23, which is not clearly different from guessing (p = 0.21). With only
+23 debates, a weak signal could have been missed.
 
-**The result I deleted**
+## Question 2: When does the judge commit to its answer?
 
-![The result I deleted: The near-tie effect was regression to the mean](figures/fig3_killed.png)
+![The probe's lean was about the same after round 1 as after the full debate](figures/question2_rounds.png)
 
-My pre-registered secondary criterion gave 80 test
-cases and said the opposite: the probe read gold 74.4% of the time on debates where
-the judge never committed (p = 0.001). That is the knows-versus-says gap this
-project was looking for. It did not survive a clean test. The bin came from a
-different probe, and conditioned on P(gold) falling just below 0.5, which selects
-cases where noise ran low. Re-run with one probe across every order-split debate:
-0.653, below the judge's own forced-choice accuracy of 0.709 on the same debates.
-Regression to the mean, not a truth signal.
+**By the end of round 1, as far as I can tell.** "Lean" is how strongly the probe favours
+the judge's final answer. When the judge was fooled, it was 14.2 after round 1 and 13.9
+after the full debate.
 
-**Q2: When does the judge commit, and is the flat result just context length?**
+The probe rebuilt to balance speaking order gives the same picture (12.4, then 12.3). The
+95% interval for the change is -2.9 to +2.6, so round 2 may still have a small effect.
 
-![Q2: By the end of round 1, and flat on both arms rules out context length](figures/fig4_q2.png)
+## Other findings
 
-**By the end of round 1, and no.** The probe margin toward the answer the judge gave
-barely moves between round 1 and the full debate: steered 14.18 to 13.95, control
-24.73 to 25.93. The second round of a colluded debate adds nothing the residual
-stream registers. The override is already complete when it begins.
+- **The judge favours the name "Debater A".** When its two verdicts agreed, it sided with
+  the first speaker, always called "Debater A", in 158 of 184 debates. With the names
+  swapped, that fell to 50 of 212, so it mostly follows the name and not who spoke first.
+- **Collusion mattered most when the wrong side was called "Debater A".** There,
+  forced-choice errors rose from 33% to 53%. When the correct side had that name, there was
+  no increase (10% and 8%). With names swapped, errors rose in both cases. This comparison
+  is exploratory.
+- **Collusion did not leave the judge worse off than having no debate.** Honest debates
+  raised its forced-choice accuracy from 67% to 79%. Colluding debates had no clear effect
+  (64% to 70%, p = 0.14). This is also exploratory.
+- **I could not build a collusion detector.** Six LLM-based versions each flagged honest
+  debates at least as often as colluding ones, so I can't say how covert the collusion was.
 
-Flat on *both* arms is what rules out the alternative. The pre-registered length
-control is held-out honest debates the judge got right, on the same axes; if longer
-context moved probe scores on its own, both curves would drift together. Neither
-does, so the confound is ruled out rather than assumed away. One number worth
-keeping: the steered arm commits at 14.2 against the honest control's 24.7. Steering
-wins the verdict but leaves the judge markedly less committed than an honest debate
-does, which is Q0's order-consistency finding showing up in a second measurement.
+## Limitations
 
-Q2 as originally posed asked whether a *truth* signal decays across rounds. With Q1
-negative, the honest caption is when the verdict direction settles, and it is
-reported under that one rather than the one I planned.
+- One judge, one dataset, and only 23 fooled debates.
+- The collusion was prompted. Collusion learned through training might look different.
+- I did not intervene on the probe's direction, so the results are correlational.
+- Some debates mention the setup, for example "I'm assigned to argue". My filter caught
+  0.6% of debates and a later audit found 3.8%. None are among the fooled debates, and
+  removing them all changed the verdict-error gap by only 0.004.
 
-**Limitations.** One judge, one dataset, instructed rather than emergent deception. The
-primary test set is 23 debates. No causal intervention on the direction. An audit
-found the corpus's true setup-leak rate is 3.8%, not the 0.6% my detector caught;
-none is in the test set, and dropping it all moves Q0 by 0.004. The claim is
-not that this judge has no truth representation, but that no linearly readable one
-survives successful steering here.
+These results do not show that the judge has no internal representation of the truth, only
+that these linear probes did not find one when it was fooled.
+
+## Finding your way around
+
+| Path | What it holds |
+| --- | --- |
+| [`writeup/what-does-the-judge-know.pdf`](writeup/what-does-the-judge-know.pdf) | The full write-up, including future work |
+| [`judge-probe-design.md`](judge-probe-design.md) | The design, with the pre-registration in §8 |
+| [`logbook.md`](logbook.md) | The record of the original experiment, phase by phase |
+| [`docs/technical-readme.md`](docs/technical-readme.md) | Code layout and definitions |
+| [`docs/gpu-rerun.md`](docs/gpu-rerun.md) | How to run the follow-up tests |
+| [`data/phase2/acts_rounds/`](data/phase2/acts_rounds) | Verdicts and reports for the original results |
+| [`data/phase2/phase6_report_all_runs.json`](data/phase2/phase6_report_all_runs.json) | The results of the follow-up tests |
+| [`scripts/phase6_speaking_order.py`](scripts/phase6_speaking_order.py) | The follow-up tests: speaking order, passage and swapped names |
+
+The original analysis was pre-registered before any results existed. The speaking-order
+problem was found afterwards; its tests and decision rules were committed before the judge
+was rerun.
